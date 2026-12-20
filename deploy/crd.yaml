@@ -49,3 +49,6 @@ spec:
                 fingerprints:
                   type: object
                   additionalProperties: {type: string}
+                keyId:
+                  type: string
+                  description: Identifies the HMAC key; fingerprints are only comparable within one key ID.

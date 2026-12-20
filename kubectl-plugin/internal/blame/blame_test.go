@@ -33,3 +33,17 @@ func TestPrintMarksReverts(t *testing.T) {
 	}
 	t.Log("\n" + out)
 }
+
+func TestPrintIgnoresMatchesAcrossKeyRotation(t *testing.T) {
+	revs := []revision.Revision{
+		{Timestamp: "2026-12-01T09:12:00Z", Operation: "CREATE", User: revision.User{Username: "argocd"}, KeyID: "old",
+			Changes: []revision.Change{{Key: "PASSWORD", Change: revision.Added}}, Fingerprints: map[string]string{"PASSWORD": "aaaa"}},
+		{Timestamp: "2026-12-20T21:40:00Z", Operation: "UPDATE", User: revision.User{Username: "alice"}, KeyID: "new",
+			Changes: []revision.Change{{Key: "PASSWORD", Change: revision.Modified}}, Fingerprints: map[string]string{"PASSWORD": "aaaa"}},
+	}
+	var buf bytes.Buffer
+	Print(&buf, revs, time.UTC)
+	if strings.Contains(buf.String(), "(=") {
+		t.Fatalf("same fingerprint under a different key is not a revert:\n%s", buf.String())
+	}
+}

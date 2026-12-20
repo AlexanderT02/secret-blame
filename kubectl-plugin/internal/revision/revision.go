@@ -35,5 +35,6 @@ type Revision struct {
 	TypeChanged  bool              `json:"typeChanged,omitempty"`
 	Changes      []Change          `json:"changes"`
 	Fingerprints map[string]string `json:"fingerprints"`
+	KeyID        string            `json:"keyId,omitempty"`
 	RequestUID   string            `json:"requestUID"`
 }

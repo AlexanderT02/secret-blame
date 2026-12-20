@@ -30,6 +30,15 @@ class FingerprinterTest {
     }
 
     @Test
+    void keyIdIsStablePerKeyAndDiffersBetweenKeys() {
+        byte[] other = "fedcba9876543210fedcba9876543210".getBytes(StandardCharsets.UTF_8);
+        assertThat(new Fingerprinter(KEY).keyId())
+                .hasSize(8)
+                .isEqualTo(new Fingerprinter(KEY).keyId())
+                .isNotEqualTo(new Fingerprinter(other).keyId());
+    }
+
+    @Test
     void rejectsShortKey() {
         assertThatThrownBy(() -> new Fingerprinter(b("short")))
                 .isInstanceOf(IllegalArgumentException.class);

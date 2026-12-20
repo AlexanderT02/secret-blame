@@ -2,6 +2,7 @@ package dev.secretblame.fingerprint;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -20,13 +21,26 @@ import java.util.TreeMap;
 public final class Fingerprinter {
 
     private static final String ALGORITHM = "HmacSHA256";
+    private static final byte[] KEY_ID_INPUT = "secret-blame/key-id".getBytes(StandardCharsets.UTF_8);
+
     private final SecretKeySpec key;
+    private final String keyId;
 
     public Fingerprinter(byte[] key) {
         if (key == null || key.length < 32) {
             throw new IllegalArgumentException("HMAC key must be at least 32 bytes");
         }
         this.key = new SecretKeySpec(key.clone(), ALGORITHM);
+        this.keyId = of(KEY_ID_INPUT).substring(0, 8);
+    }
+
+    /**
+     * Identifies the HMAC key without revealing it. Fingerprints are only
+     * comparable between revisions with the same key ID, so rotating the key
+     * does not produce false rollbacks or hide real ones.
+     */
+    public String keyId() {
+        return keyId;
     }
 
     public String of(byte[] value) {

@@ -87,6 +87,7 @@ public class RevisionRecorder {
                 typeChanged,
                 changes,
                 after,
+                fingerprinter.keyId(),
                 r.uid()));
     }
 

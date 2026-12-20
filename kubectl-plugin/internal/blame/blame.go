@@ -33,10 +33,11 @@ func (l List) Specs(secret string) []revision.Revision {
 
 // Print writes one line per revision, newest first. A key whose new value
 // matches one it had earlier (not just the one before) is marked as a
-// revert, e.g. "~PASSWORD (= 2026-12-01 09:12)".
+// revert, e.g. "~PASSWORD (= 2026-12-01 09:12)". Fingerprints are only
+// compared within the same HMAC key ID, so a key rotation cannot fake one.
 func Print(w io.Writer, revs []revision.Revision, loc *time.Location) {
 	type seenAt struct{ ts string }
-	history := map[string]map[string]seenAt{} // key -> fingerprint -> first seen
+	history := map[string]map[string]seenAt{} // key -> keyID/fingerprint -> first seen
 	lines := make([][]string, 0, len(revs))
 
 	for _, r := range revs {
@@ -47,7 +48,7 @@ func Print(w io.Writer, revs []revision.Revision, loc *time.Location) {
 			}[c.Change]
 			p := sym + c.Key
 			if fp, ok := r.Fingerprints[c.Key]; ok && c.Change != revision.Removed {
-				if prev, ok := history[c.Key][fp]; ok {
+				if prev, ok := history[c.Key][r.KeyID+"/"+fp]; ok {
 					p += " (= " + fmtTime(prev.ts, loc) + ")"
 				}
 			}
@@ -60,8 +61,8 @@ func Print(w io.Writer, revs []revision.Revision, loc *time.Location) {
 			if history[k] == nil {
 				history[k] = map[string]seenAt{}
 			}
-			if _, ok := history[k][fp]; !ok {
-				history[k][fp] = seenAt{r.Timestamp}
+			if _, ok := history[k][r.KeyID+"/"+fp]; !ok {
+				history[k][r.KeyID+"/"+fp] = seenAt{r.Timestamp}
 			}
 		}
 		via := r.FieldManager

@@ -21,5 +21,6 @@ public record SecretRevision(
         boolean typeChanged,
         List<Change> changes,
         Map<String, String> fingerprints,
+        String keyId,
         String requestUID) {
 }

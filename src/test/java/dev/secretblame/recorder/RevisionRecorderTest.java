@@ -67,6 +67,7 @@ class RevisionRecorderTest {
                 .contains("\"fieldManager\":\"kubectl-edit\"")
                 .contains("\"timestamp\":\"2026-12-20T20:40:00Z\"")
                 .contains("{\"key\":\"PASSWORD\",\"change\":\"modified\"}")
+                .contains("\"keyId\":\"" + new Fingerprinter(KEY).keyId() + "\"")
                 // never the value, neither plain nor base64
                 .doesNotContain("new-pw").doesNotContain("old-pw")
                 .doesNotContain("bmV3LXB3").doesNotContain("b2xkLXB3");
@@ -92,7 +93,7 @@ class RevisionRecorderTest {
     @Test
     void longNamesGetHashLabel() {
         String longName = "x".repeat(80);
-        var rev = new SecretRevision(longName, "CREATE", null, null, "t", false, List.of(), Map.of(), "u");
+        var rev = new SecretRevision(longName, "CREATE", null, null, "t", false, List.of(), Map.of(), "k", "u");
         @SuppressWarnings("unchecked")
         var labels = (Map<String, String>) ((Map<String, Object>) RevisionRecorder.toObject("ns", rev).get("metadata")).get("labels");
         assertThat(labels).containsOnlyKeys("secretblame.dev/secret-hash");
