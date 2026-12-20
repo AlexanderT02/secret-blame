@@ -49,7 +49,7 @@ samples/                              AdmissionReview requests for the "local" p
 - **Never blocks.** `failurePolicy: Ignore`; storage errors are logged, the Secret change goes through.
 - **Virtual threads.** Each request blocks on the API server, which is exactly what virtual threads are for.
 - **TLS via SSL bundle with `reload-on-update`.** cert-manager rotates the certificate without a restart.
-- **Probes on a separate plain-HTTP port (8081)**, not exposed through the Service.
+- **Probes and metrics on a separate plain-HTTP port (8081)**, not exposed through the Service.
 - **Jackson 3** (Boot 4 default): mappers in `tools.jackson.*`, annotations still in `com.fasterxml.jackson.annotation`.
 
 ## Build
@@ -110,6 +110,26 @@ Notes:
 Retention always keeps the newest revision of every Secret, so no Secret loses its entire history.
 
 **Rotating the HMAC key** is safe: each revision stores a key ID, and rollbacks are only detected between revisions with the same key ID.
+
+## Metrics
+
+Prometheus metrics at `:8081/actuator/prometheus` (the deployment carries the usual `prometheus.io/*` annotations).
+
+| Metric | Meaning |
+|---|---|
+| `secretblame_revisions_recorded_total{operation}` | Revisions stored |
+| `secretblame_revisions_skipped_total{reason}` | Requests without a revision (`dry_run`, `no_change`) |
+| `secretblame_revisions_failed_total{operation}` | Revisions lost because storing failed |
+| `secretblame_store_latency_seconds` | Time to store a revision |
+| `secretblame_retention_deleted_total` | Revisions deleted by retention |
+| `secretblame_retention_failed_total` | Failed retention calls |
+
+Because the webhook never blocks (`failurePolicy: Ignore`), lost history is silent. Alert on it:
+
+```yaml
+- alert: SecretBlameRecordingFailed
+  expr: increase(secretblame_revisions_failed_total[15m]) > 0
+```
 
 ## Install
 

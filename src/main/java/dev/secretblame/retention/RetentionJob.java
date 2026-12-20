@@ -3,6 +3,8 @@ package dev.secretblame.retention;
 import dev.secretblame.config.SecretBlameProperties;
 import dev.secretblame.recorder.RevisionStore;
 import dev.secretblame.recorder.StoredRevision;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
@@ -28,12 +30,18 @@ public class RetentionJob implements SchedulingConfigurer {
     private final RetentionPolicy policy;
     private final SecretBlameProperties.Retention config;
     private final Clock clock;
+    private final Counter deletedCounter;
+    private final Counter failedCounter;
 
-    public RetentionJob(RevisionStore store, SecretBlameProperties props, Clock clock) {
+    public RetentionJob(RevisionStore store, SecretBlameProperties props, Clock clock, MeterRegistry meters) {
         this.store = store;
         this.config = props.retention();
         this.policy = new RetentionPolicy(config.keep(), config.maxAge());
         this.clock = clock;
+        this.deletedCounter = Counter.builder("secretblame.retention.deleted")
+                .description("Revisions deleted by the retention job").register(meters);
+        this.failedCounter = Counter.builder("secretblame.retention.failed")
+                .description("Failed retention list or delete calls").register(meters);
     }
 
     @Override
@@ -47,6 +55,7 @@ public class RetentionJob implements SchedulingConfigurer {
         try {
             expired = policy.expired(store.list(), clock.instant());
         } catch (Exception e) {
+            failedCounter.increment();
             log.warn("retention: listing revisions failed", e);
             return 0;
         }
@@ -55,7 +64,9 @@ public class RetentionJob implements SchedulingConfigurer {
             try {
                 store.delete(r);
                 deleted++;
+                deletedCounter.increment();
             } catch (Exception e) {
+                failedCounter.increment();
                 log.warn("retention: deleting {}/{} failed", r.namespace(), r.name(), e);
             }
         }

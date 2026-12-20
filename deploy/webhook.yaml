@@ -71,6 +71,10 @@ spec:
   template:
     metadata:
       labels: {app: secret-blame}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /actuator/prometheus
     spec:
       serviceAccountName: secret-blame
       securityContext:

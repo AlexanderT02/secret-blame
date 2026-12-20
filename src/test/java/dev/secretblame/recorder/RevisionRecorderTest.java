@@ -8,6 +8,7 @@ import dev.secretblame.admission.AdmissionReview.UserInfo;
 import dev.secretblame.fingerprint.Change;
 import dev.secretblame.fingerprint.ChangeType;
 import dev.secretblame.fingerprint.Fingerprinter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -60,7 +61,8 @@ class RevisionRecorderTest {
     }
 
     final FakeStore store = new FakeStore();
-    final RevisionRecorder recorder = new RevisionRecorder(new Fingerprinter(KEY), store, CLOCK);
+    final SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    final RevisionRecorder recorder = new RevisionRecorder(new Fingerprinter(KEY), store, CLOCK, meters);
 
     @Test
     void recordsUpdateWithUserAndChangedKeysButNoValues() {
@@ -87,6 +89,24 @@ class RevisionRecorderTest {
         recorder.record(request("UPDATE", secret("a"), secret("b"), true));
         recorder.record(request("UPDATE", secret("a"), secret("a"), false));
         assertThat(store.objects).isEmpty();
+        assertThat(meters.counter("secretblame.revisions.skipped", "reason", "dry_run").count()).isEqualTo(1);
+        assertThat(meters.counter("secretblame.revisions.skipped", "reason", "no_change").count()).isEqualTo(1);
+    }
+
+    @Test
+    void countsRecordedAndFailedRevisions() {
+        recorder.record(request("UPDATE", secret("a"), secret("b"), false));
+        assertThat(meters.counter("secretblame.revisions.recorded", "operation", "UPDATE").count()).isEqualTo(1);
+
+        var failing = new RevisionRecorder(new Fingerprinter(KEY), new FakeStore() {
+            @Override
+            public void create(String namespace, Map<String, Object> obj) {
+                throw new IllegalStateException("API server down");
+            }
+        }, CLOCK, meters);
+        failing.record(request("UPDATE", secret("a"), secret("b"), false)); // must not throw
+        assertThat(meters.counter("secretblame.revisions.failed", "operation", "UPDATE").count()).isEqualTo(1);
+        assertThat(meters.timer("secretblame.store.latency").count()).isEqualTo(2);
     }
 
     @Test

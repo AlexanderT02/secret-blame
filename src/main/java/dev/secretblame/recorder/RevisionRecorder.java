@@ -4,6 +4,8 @@ import dev.secretblame.admission.AdmissionReview.Request;
 import dev.secretblame.admission.AdmissionReview.Secret;
 import dev.secretblame.fingerprint.Change;
 import dev.secretblame.fingerprint.Fingerprinter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -41,24 +43,43 @@ public class RevisionRecorder {
     private final Fingerprinter fingerprinter;
     private final RevisionStore store;
     private final Clock clock;
+    private final MeterRegistry meters;
+    private final Timer storeLatency;
 
-    public RevisionRecorder(Fingerprinter fingerprinter, RevisionStore store, Clock clock) {
+    public RevisionRecorder(Fingerprinter fingerprinter, RevisionStore store, Clock clock, MeterRegistry meters) {
         this.fingerprinter = fingerprinter;
         this.store = store;
         this.clock = clock;
+        this.meters = meters;
+        this.storeLatency = Timer.builder("secretblame.store.latency")
+                .description("Time to store a SecretRevision")
+                .register(meters);
     }
 
     public void record(Request request) {
-        build(request).ifPresent(rev -> {
-            try {
-                store.create(request.namespace(), toObject(request.namespace(), rev));
-                log.info("recorded ns={} secret={} op={} user={} changes={}", request.namespace(),
-                        rev.secretName(), rev.operation(), rev.user() == null ? null : rev.user().username(),
-                        rev.changes().size());
-            } catch (Exception e) {
-                log.error("recording failed ns={} secret={}", request.namespace(), rev.secretName(), e);
-            }
-        });
+        Optional<SecretRevision> built = build(request);
+        if (built.isEmpty()) {
+            count("secretblame.revisions.skipped", "reason", request.isDryRun() ? "dry_run" : "no_change");
+            return;
+        }
+        SecretRevision rev = built.get();
+        Timer.Sample sample = Timer.start(meters);
+        try {
+            store.create(request.namespace(), toObject(request.namespace(), rev));
+            count("secretblame.revisions.recorded", "operation", rev.operation());
+            log.info("recorded ns={} secret={} op={} user={} changes={}", request.namespace(),
+                    rev.secretName(), rev.operation(), rev.user() == null ? null : rev.user().username(),
+                    rev.changes().size());
+        } catch (Exception e) {
+            count("secretblame.revisions.failed", "operation", rev.operation());
+            log.error("recording failed ns={} secret={}", request.namespace(), rev.secretName(), e);
+        } finally {
+            sample.stop(storeLatency);
+        }
+    }
+
+    private void count(String name, String tag, String value) {
+        meters.counter(name, tag, value).increment();
     }
 
     /** Empty if there is nothing worth recording (dry run, metadata-only update). */
