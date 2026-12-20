@@ -12,6 +12,26 @@ TIME              USER                OP      CHANGES                         VI
 
 `+` added, `~` modified, `-` removed. `(= <time>)` means the key is back to the exact value it had then — a rollback.
 
+## Usage
+
+```
+kubectl secret-blame db-creds -n shop                  # history of one Secret
+kubectl secret-blame db-creds -n shop --key PASSWORD   # history of one key
+kubectl secret-blame -n shop                           # overview of all Secrets in a namespace
+kubectl secret-blame -A                                # overview across all namespaces
+```
+
+The overview lists every Secret with recorded changes, most recently changed first:
+
+```
+$ kubectl secret-blame -n shop
+SECRET     REVISIONS  LAST CHANGE       USER                OP      VIA
+db-creds   3          2026-12-20 22:05  bob@corp.example    UPDATE  kubectl-client-side-apply
+api-token  1          2026-12-10 08:00  carol@corp.example  CREATE  kubectl-create
+```
+
+Flags: `-n NAMESPACE`, `-A`, `--key KEY`, `--context CTX`, `--utc`. Rollbacks are detected across the full history, also with `--key`.
+
 ## How it works
 
 1. A **validating admission webhook** (Spring Boot 4, Java 25) receives every CREATE/UPDATE/DELETE of a Secret.
@@ -91,7 +111,7 @@ docker compose -f e2e/compose.yaml exec k3s kubectl secret-blame db-creds -n sho
 docker compose -f e2e/compose.yaml down -v
 ```
 
-`demo.sh` creates a Secret, updates it, rolls it back, adds a label and runs a dry run, then expects exactly three revisions.
+`demo.sh` creates a Secret, updates it, rolls it back, adds a label and runs a dry run, shows the history, a key filter and the namespace overview, then checks that exactly three revisions were recorded for the Secret.
 
 Notes:
 - k3s is pinned to v1.33, the last line that still runs on cgroup v1 (Docker Desktop on WSL2 by default).

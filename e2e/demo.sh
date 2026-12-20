@@ -15,10 +15,13 @@ sleep 1
 run -n shop patch secret db-creds -p '{"stringData":{"PASSWORD":"a"}}'                       # rollback
 run -n shop label secret db-creds team=shop                                                # no revision
 run -n shop patch secret db-creds --dry-run=server -p '{"stringData":{"PASSWORD":"zzz"}}'  # no revision
+run -n shop create secret generic api-token --from-literal=TOKEN=t
 
-echo
-echo "\$ kubectl secret-blame db-creds -n shop"
-kubectl secret-blame db-creds -n shop
+for args in "db-creds -n shop" "db-creds -n shop --key API_KEY" "-n shop"; do
+  echo
+  echo "\$ kubectl secret-blame $args"
+  kubectl secret-blame $args
+done
 
 count=$(kubectl -n shop get srev -l secretblame.dev/secret=db-creds -o name | wc -l)
 echo

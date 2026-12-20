@@ -1,6 +1,9 @@
 // kubectl secret-blame: show who changed a Secret, which keys, and when.
 //
-//	kubectl secret-blame db-creds -n shop
+//	kubectl secret-blame db-creds -n shop                # history of one Secret
+//	kubectl secret-blame db-creds -n shop --key PASSWORD # history of one key
+//	kubectl secret-blame -n shop                         # overview of all Secrets
+//	kubectl secret-blame -A                              # overview, all namespaces
 //
 // Installed as kubectl-secret_blame on $PATH, kubectl picks it up as
 // "kubectl secret-blame". It shells out to kubectl so it reuses your
@@ -23,61 +26,102 @@ import (
 	"github.com/example/secret-blame/internal/revision"
 )
 
+const usage = `usage:
+  kubectl secret-blame [flags] SECRET   history of one Secret
+  kubectl secret-blame [flags]          overview of all Secrets in the namespace
+
+flags:`
+
 func main() {
 	ns := flag.String("n", "", "namespace (default: current context's)")
+	all := flag.Bool("A", false, "overview across all namespaces")
+	key := flag.String("key", "", "only show changes to this key")
 	kctx := flag.String("context", "", "kubeconfig context")
 	utc := flag.Bool("utc", false, "show times in UTC instead of local time")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: kubectl secret-blame [-n NAMESPACE] [--context CTX] [--utc] SECRET")
+		fmt.Fprintln(os.Stderr, usage)
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() < 1 {
-		flag.Usage()
-		os.Exit(2)
+	secret := ""
+	if flag.NArg() > 0 {
+		secret = flag.Arg(0)
+		// Allow flags after the name too ("kubectl secret-blame db-creds -n shop"):
+		// the flag package stops at the first non-flag argument.
+		if err := flag.CommandLine.Parse(flag.Args()[1:]); err != nil {
+			os.Exit(2)
+		}
 	}
-	secret := flag.Arg(0)
-	// Allow flags after the name too ("kubectl secret-blame db-creds -n shop"):
-	// the flag package stops at the first non-flag argument.
-	if err := flag.CommandLine.Parse(flag.Args()[1:]); err != nil || flag.NArg() != 0 {
-		flag.Usage()
-		os.Exit(2)
+	switch {
+	case flag.NArg() > 0:
+		fail(2, "expected at most one SECRET")
+	case secret == "" && *key != "":
+		fail(2, "--key needs a SECRET")
+	case secret != "" && *all:
+		fail(2, "-A shows an overview and takes no SECRET")
+	case *all && *ns != "":
+		fail(2, "-A and -n are mutually exclusive")
 	}
 
-	args := []string{"get", "secretrevisions." + revision.Group, "-o", "json", "-l", selector(secret)}
-	if *ns != "" {
+	loc := time.Local
+	if *utc {
+		loc = time.UTC
+	}
+
+	args := []string{"get", "secretrevisions." + revision.Group, "-o", "json"}
+	switch {
+	case *all:
+		args = append(args, "--all-namespaces")
+	case *ns != "":
 		args = append(args, "-n", *ns)
 	}
 	if *kctx != "" {
 		args = append(args, "--context", *kctx)
 	}
+	if secret != "" {
+		args = append(args, "-l", selector(secret))
+	}
+	list := fetch(args)
+
+	if secret == "" {
+		if len(list.Items) == 0 {
+			fail(0, "no recorded changes")
+		}
+		blame.Summary(os.Stdout, list.Items, loc, *all)
+		return
+	}
+
+	revs := list.Specs(secret)
+	if len(revs) == 0 {
+		fail(0, fmt.Sprintf("no recorded changes for secret %q", secret))
+	}
+	if blame.Print(os.Stdout, revs, blame.Options{Loc: loc, Key: *key}) == 0 {
+		fail(0, fmt.Sprintf("no recorded changes for key %q of secret %q", *key, secret))
+	}
+}
+
+// fetch runs kubectl and parses its JSON output.
+func fetch(args []string) blame.List {
 	cmd := exec.Command("kubectl", args...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			// kubectl itself could not be started (e.g. not on $PATH); its stderr is empty.
-			fmt.Fprintln(os.Stderr, "cannot run kubectl:", err)
+		if errors.As(err, &exitErr) {
+			os.Exit(1) // kubectl already explained on stderr
 		}
-		os.Exit(1)
+		fail(1, "cannot run kubectl: "+err.Error())
 	}
-
 	var list blame.List
 	if err := json.Unmarshal(out, &list); err != nil {
-		fmt.Fprintln(os.Stderr, "cannot parse kubectl output:", err)
-		os.Exit(1)
+		fail(1, "cannot parse kubectl output: "+err.Error())
 	}
-	revs := list.Specs(secret)
-	if len(revs) == 0 {
-		fmt.Fprintf(os.Stderr, "no recorded changes for secret %q\n", secret)
-		os.Exit(0)
-	}
-	loc := time.Local
-	if *utc {
-		loc = time.UTC
-	}
-	blame.Print(os.Stdout, revs, loc)
+	return list
+}
+
+func fail(code int, msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	os.Exit(code)
 }
 
 var labelRe = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`)
