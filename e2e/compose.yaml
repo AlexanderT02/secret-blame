@@ -78,6 +78,10 @@ services:
       KUBERNETES_SERVICE_HOST: k3s
       KUBERNETES_SERVICE_PORT: "6443"
       SECRETBLAME_HMAC_KEY: e2e-hmac-key-not-for-production-0123456789
+      # Run retention often so the e2e exercises it; keep is overridable for testing.
+      SECRETBLAME_RETENTION_KEEP: ${RETENTION_KEEP:-100}
+      SECRETBLAME_RETENTION_INTERVAL: 15s
+      SECRETBLAME_RETENTION_INITIAL_DELAY: 15s
     volumes:
       - tls:/tls:ro
       - sa:/var/run/secrets/kubernetes.io/serviceaccount:ro

@@ -36,6 +36,15 @@ class RevisionRecorderTest {
             namespaces.add(namespace);
             objects.add(obj);
         }
+
+        @Override
+        public List<StoredRevision> list() {
+            return List.of();
+        }
+
+        @Override
+        public void delete(StoredRevision revision) {
+        }
     }
 
     static Secret secret(String password) {

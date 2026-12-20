@@ -25,7 +25,7 @@ public class AppConfig {
     @Bean
     @Profile("!local")
     RevisionStore revisionStore(JsonMapper jsonMapper) throws Exception {
-        return KubeRevisionStore.inCluster(jsonMapper::writeValueAsString);
+        return KubeRevisionStore.inCluster(jsonMapper);
     }
 
     @Bean

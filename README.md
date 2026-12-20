@@ -33,6 +33,7 @@ src/main/java/dev/secretblame/
 │   ├── SecretRevision.java           CRD spec
 │   └── RevisionStore.java            storage interface
 ├── kube/KubeRevisionStore.java       JDK HttpClient + service account, no Kubernetes client library
+├── retention/                        deletes old revisions (policy + scheduled job)
 ├── local/                            in-memory store for the "local" profile
 └── config/                           beans and properties (SECRETBLAME_HMAC_KEY)
 kubectl-plugin/                       Go, read-only client: renders the blame table (single static binary, no JVM)
@@ -96,6 +97,20 @@ Notes:
 - k3s is pinned to v1.33, the last line that still runs on cgroup v1 (Docker Desktop on WSL2 by default).
 - In Git Bash, prefix `exec` commands with `MSYS_NO_PATHCONV=1` so `/e2e/demo.sh` is not rewritten to a Windows path.
 
+## Configuration
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `SECRETBLAME_HMAC_KEY` | — (required) | Key for value fingerprints, at least 32 bytes |
+| `SECRETBLAME_RETENTION_ENABLED` | `true` | Delete old revisions periodically |
+| `SECRETBLAME_RETENTION_KEEP` | `100` | Revisions kept per Secret |
+| `SECRETBLAME_RETENTION_MAX_AGE` | `365d` | Revisions older than this are deleted |
+| `SECRETBLAME_RETENTION_INTERVAL` | `1h` | Time between retention runs |
+
+Retention always keeps the newest revision of every Secret, so no Secret loses its entire history.
+
+**Rotating the HMAC key** is safe: each revision stores a key ID, and rollbacks are only detected between revisions with the same key ID.
+
 ## Install
 
 Requires [cert-manager](https://cert-manager.io).
@@ -119,7 +134,5 @@ Without the plugin: `kubectl get srev -n <namespace>`.
 ## Known limitations
 
 1. **Validated is not persisted.** The webhook sees the *intended* change. If a later webhook rejects the request, the revision still exists.
-2. **No retention.** Revisions grow without bound in etcd.
-3. **History outlives the Secret** (intentional: no owner reference).
-4. **No value rollback.** That would need encrypted values (KMS envelope) in a separate, tightly restricted store.
-5. **Rotating the HMAC key breaks rollback detection**, because old and new fingerprints no longer match.
+2. **History outlives the Secret** (intentional: no owner reference).
+3. **No value rollback.** That would need encrypted values (KMS envelope) in a separate, tightly restricted store.

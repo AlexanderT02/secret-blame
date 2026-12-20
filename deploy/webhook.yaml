@@ -16,11 +16,11 @@ kind: ClusterRole
 metadata:
   name: secret-blame-recorder
 rules:
-  # Only writes history. It never needs to read Secrets: the values arrive
+  # Only manages history. It never needs to read Secrets: the values arrive
   # in the admission request.
   - apiGroups: [secretblame.dev]
     resources: [secretrevisions]
-    verbs: [create]
+    verbs: [create, list, delete]   # list/delete: retention job
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
