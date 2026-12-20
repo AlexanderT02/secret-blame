@@ -63,9 +63,9 @@ func main() {
 		fail(2, "-A and -n are mutually exclusive")
 	}
 
-	loc := time.Local
+	opts := blame.Options{Loc: time.Local, Now: time.Now(), Color: colorful(), Key: *key}
 	if *utc {
-		loc = time.UTC
+		opts.Loc = time.UTC
 	}
 
 	args := []string{"get", "secretrevisions." + revision.Group, "-o", "json"}
@@ -87,15 +87,15 @@ func main() {
 		if len(list.Items) == 0 {
 			fail(0, "no recorded changes")
 		}
-		blame.Summary(os.Stdout, list.Items, loc, *all)
+		blame.Summary(os.Stdout, list.Items, *all, opts)
 		return
 	}
 
-	revs := list.Specs(secret)
+	revs, namespace := list.Revisions(secret)
 	if len(revs) == 0 {
 		fail(0, fmt.Sprintf("no recorded changes for secret %q", secret))
 	}
-	if blame.Print(os.Stdout, revs, blame.Options{Loc: loc, Key: *key}) == 0 {
+	if blame.History(os.Stdout, namespace, secret, revs, opts) == 0 {
 		fail(0, fmt.Sprintf("no recorded changes for key %q of secret %q", *key, secret))
 	}
 }
@@ -117,6 +117,16 @@ func fetch(args []string) blame.List {
 		fail(1, "cannot parse kubectl output: "+err.Error())
 	}
 	return list
+}
+
+// colorful reports whether stdout is a terminal that wants colors.
+// See https://no-color.org.
+func colorful() bool {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	fi, err := os.Stdout.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 func fail(code int, msg string) {

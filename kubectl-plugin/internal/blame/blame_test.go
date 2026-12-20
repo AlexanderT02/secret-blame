@@ -9,111 +9,143 @@ import (
 	"github.com/example/secret-blame/internal/revision"
 )
 
-func rev(ts, user, op string, fps map[string]string, changes ...revision.Change) revision.Revision {
-	return revision.Revision{Timestamp: ts, Operation: op, User: revision.User{Username: user},
-		Changes: changes, Fingerprints: fps}
+var now = time.Date(2026, 12, 21, 0, 5, 0, 0, time.UTC)
+
+func opts() Options { return Options{Loc: time.UTC, Now: now} }
+
+func rev(ts, user, op, via string, fps map[string]string, changes ...revision.Change) revision.Revision {
+	return revision.Revision{SecretName: "db-creds", Timestamp: ts, Operation: op,
+		User: revision.User{Username: user}, FieldManager: via, Changes: changes, Fingerprints: fps}
 }
 
 func change(key string, c revision.ChangeType) revision.Change {
 	return revision.Change{Key: key, Change: c}
 }
 
-func lines(t *testing.T, out string) []string {
-	t.Helper()
-	t.Log("\n" + out)
-	return strings.Split(strings.TrimSpace(out), "\n")
-}
-
 // argocd creates PASSWORD=aaaa and HOST, alice changes PASSWORD to bbbb and
 // adds API_KEY, bob changes PASSWORD back to aaaa.
 func history() []revision.Revision {
 	return []revision.Revision{
-		rev("2026-12-01T09:12:00Z", "argocd", "CREATE", map[string]string{"PASSWORD": "aaaa", "HOST": "h"},
+		rev("2026-12-01T09:12:00Z", "system:serviceaccount:argocd:argocd-application-controller", "CREATE", "argocd-controller",
+			map[string]string{"PASSWORD": "aaaa", "HOST": "h"},
 			change("HOST", revision.Added), change("PASSWORD", revision.Added)),
-		rev("2026-12-20T21:40:00Z", "alice", "UPDATE", map[string]string{"PASSWORD": "bbbb", "HOST": "h", "API_KEY": "k"},
+		rev("2026-12-20T21:40:00Z", "alice@corp.example", "UPDATE", "kubectl-edit",
+			map[string]string{"PASSWORD": "bbbb", "HOST": "h", "API_KEY": "k"},
 			change("API_KEY", revision.Added), change("PASSWORD", revision.Modified)),
-		rev("2026-12-20T22:05:00Z", "bob", "UPDATE", map[string]string{"PASSWORD": "aaaa", "HOST": "h", "API_KEY": "k"},
+		rev("2026-12-20T22:05:00Z", "bob@corp.example", "UPDATE", "kubectl-client-side-apply",
+			map[string]string{"PASSWORD": "aaaa", "HOST": "h", "API_KEY": "k"},
 			change("PASSWORD", revision.Modified)),
 	}
 }
 
-func TestPrintMarksReverts(t *testing.T) {
+func render(revs []revision.Revision, o Options) (string, int) {
 	var buf bytes.Buffer
-	n := Print(&buf, history(), Options{Loc: time.UTC})
-	l := lines(t, buf.String())
-	if n != 3 || len(l) != 4 {
-		t.Fatalf("want header + 3 lines, got %d", n)
-	}
-	if !strings.Contains(l[1], "bob") || !strings.Contains(l[1], "~PASSWORD (= 2026-12-01 09:12)") {
-		t.Fatalf("newest line should be bob's revert")
-	}
-	if strings.Contains(l[2], "(=") {
-		t.Fatalf("alice's change is not a revert")
+	n := History(&buf, "shop", "db-creds", revs, o)
+	return buf.String(), n
+}
+
+func TestHistory(t *testing.T) {
+	got, n := render(history(), opts())
+	want := `shop/db-creds · 3 revisions
+
+updated  2026-12-20 22:05 (2h ago)  bob@corp.example  via kubectl apply
+  ↺ PASSWORD  reverted to the value from 2026-12-01 09:12
+
+updated  2026-12-20 21:40 (2h ago)  alice@corp.example  via kubectl edit
+  + API_KEY   added
+  ~ PASSWORD  changed
+
+created  2026-12-01 09:12 (19d ago)  sa argocd/argocd-application-controller  via argocd-controller
+  + HOST      added
+  + PASSWORD  added
+`
+	if n != 3 || got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
-func TestPrintIgnoresMatchesAcrossKeyRotation(t *testing.T) {
+func TestHistoryIgnoresMatchesAcrossKeyRotation(t *testing.T) {
 	revs := history()
 	revs[2].KeyID = "rotated"
-	var buf bytes.Buffer
-	Print(&buf, revs, Options{Loc: time.UTC})
-	if strings.Contains(buf.String(), "(=") {
-		t.Fatalf("same fingerprint under a different key is not a revert:\n%s", buf.String())
+	if got, _ := render(revs, opts()); strings.Contains(got, "reverted") {
+		t.Fatalf("same fingerprint under a different key is not a revert:\n%s", got)
 	}
 }
 
-func TestPrintFiltersByKey(t *testing.T) {
-	var buf bytes.Buffer
-	n := Print(&buf, history(), Options{Loc: time.UTC, Key: "API_KEY"})
-	l := lines(t, buf.String())
-	if n != 1 || !strings.Contains(l[1], "alice") || strings.Contains(l[1], "PASSWORD") {
-		t.Fatalf("want only alice's line, showing only API_KEY")
+func TestHistoryFiltersByKey(t *testing.T) {
+	o := opts()
+	o.Key = "API_KEY"
+	got, n := render(history(), o)
+	want := `shop/db-creds · key API_KEY · 1 revision
+
+updated  2026-12-20 21:40 (2h ago)  alice@corp.example  via kubectl edit
+  + API_KEY  added
+`
+	if n != 1 || got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 
-	buf.Reset()
-	Print(&buf, history(), Options{Loc: time.UTC, Key: "PASSWORD"})
-	if !strings.Contains(buf.String(), "~PASSWORD (= 2026-12-01 09:12)") {
-		t.Fatalf("revert detection must still work with a key filter")
+	o.Key = "PASSWORD"
+	if got, _ := render(history(), o); !strings.Contains(got, "↺ PASSWORD  reverted to the value from 2026-12-01 09:12") {
+		t.Fatalf("revert detection must still work with a key filter:\n%s", got)
 	}
 
-	buf.Reset()
-	if n := Print(&buf, history(), Options{Loc: time.UTC, Key: "NOPE"}); n != 0 || buf.Len() != 0 {
-		t.Fatalf("unknown key should print nothing")
+	o.Key = "NOPE"
+	if got, n := render(history(), o); n != 0 || got != "" {
+		t.Fatalf("unknown key should print nothing, got:\n%s", got)
 	}
 }
 
-func TestSummaryNewestFirstPerNamespace(t *testing.T) {
+func TestHistoryColorsOnlyWhenEnabled(t *testing.T) {
+	plain, _ := render(history(), opts())
+	if strings.Contains(plain, "\x1b[") {
+		t.Fatal("no escape codes without Color")
+	}
+	o := opts()
+	o.Color = true
+	if colored, _ := render(history(), o); !strings.Contains(colored, "\x1b[32m+ API_KEY \x1b[0m") {
+		t.Fatalf("expected a green added key:\n%q", colored)
+	}
+}
+
+func TestSummary(t *testing.T) {
 	item := func(ns string, r revision.Revision) Item {
 		it := Item{Spec: r}
 		it.Metadata.Namespace = ns
 		return it
 	}
 	h := history()
-	for i := range h {
-		h[i].SecretName = "db-creds"
-	}
-	api := rev("2026-12-10T08:00:00Z", "carol", "CREATE", nil)
-	api.SecretName, api.FieldManager = "api-token", "kubectl-create"
-	other := rev("2026-11-01T08:00:00Z", "dave", "CREATE", nil)
-	other.SecretName = "db-creds"
+	api := rev("2026-12-10T08:00:00Z", "carol@corp.example", "CREATE", "kubectl-create", nil)
+	api.SecretName = "api-token"
+	old := rev("2025-11-01T08:00:00Z", "dave", "DELETE", "", nil)
 
-	items := []Item{item("shop", h[1]), item("shop", api), item("shop", h[0]), item("shop", h[2]), item("billing", other)}
+	items := []Item{item("shop", h[1]), item("shop", api), item("shop", h[0]), item("shop", h[2]), item("billing", old)}
 	var buf bytes.Buffer
-	Summary(&buf, items, time.UTC, true)
-	l := lines(t, buf.String())
+	Summary(&buf, items, true, opts())
+	want := `all namespaces · 3 secrets with recorded changes
 
-	if len(l) != 4 {
-		t.Fatalf("want header + 3 secrets")
+SECRET             REVISIONS   LAST CHANGE       BY                   VIA
+shop/db-creds      3           updated 2h ago    bob@corp.example     kubectl apply
+shop/api-token     1           created 10d ago   carol@corp.example   kubectl create
+billing/db-creds   1           deleted 1y ago    dave                 -
+`
+	if got := buf.String(); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
-	want := [][]string{
-		{"shop", "db-creds", "3", "2026-12-20 22:05", "bob", "UPDATE", "-"},
-		{"shop", "api-token", "1", "2026-12-10 08:00", "carol", "CREATE", "kubectl-create"},
-		{"billing", "db-creds", "1", "2026-11-01 08:00", "dave", "CREATE", "-"},
+}
+
+func TestUserAndTool(t *testing.T) {
+	cases := map[string]string{
+		user("system:serviceaccount:flux-system:kustomize-controller"): "sa flux-system/kustomize-controller",
+		user("system:admin"):              "system:admin",
+		tool("kubectl"):                   "kubectl apply --server-side",
+		tool("kubectl-client-side-apply"): "kubectl apply",
+		tool("kubectl-edit"):              "kubectl edit",
+		tool("helm"):                      "helm",
 	}
-	for i, w := range want {
-		got := strings.Join(strings.Fields(l[i+1]), " ")
-		if exp := strings.Join(w, " "); got != exp {
-			t.Fatalf("line %d:\n got %q\nwant %q", i+1, got, exp)
+	for got, want := range cases {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 }

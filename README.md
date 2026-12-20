@@ -4,13 +4,21 @@
 
 ```
 $ kubectl secret-blame db-creds -n shop
-TIME              USER                OP      CHANGES                         VIA
-2026-12-20 22:05  bob@corp.example    UPDATE  ~PASSWORD (= 2026-12-01 09:12)  kubectl-client-side-apply
-2026-12-20 21:40  alice@corp.example  UPDATE  ~PASSWORD  +API_KEY             kubectl-edit
-2026-12-01 09:12  argocd              CREATE  +HOST  +PASSWORD                argocd-controller
+shop/db-creds · 3 revisions
+
+updated  2026-12-20 22:05 (2h ago)  bob@corp.example  via kubectl apply
+  ↺ PASSWORD  reverted to the value from 2026-12-01 09:12
+
+updated  2026-12-20 21:40 (2h ago)  alice@corp.example  via kubectl edit
+  + API_KEY   added
+  ~ PASSWORD  changed
+
+created  2026-12-01 09:12 (19d ago)  sa argocd/argocd-application-controller  via argocd-controller
+  + HOST      added
+  + PASSWORD  added
 ```
 
-`+` added, `~` modified, `-` removed. `(= <time>)` means the key is back to the exact value it had then — a rollback.
+`↺ reverted` means the key is back to the exact value it had at that time — a rollback.
 
 ## Usage
 
@@ -25,12 +33,16 @@ The overview lists every Secret with recorded changes, most recently changed fir
 
 ```
 $ kubectl secret-blame -n shop
-SECRET     REVISIONS  LAST CHANGE       USER                OP      VIA
-db-creds   3          2026-12-20 22:05  bob@corp.example    UPDATE  kubectl-client-side-apply
-api-token  1          2026-12-10 08:00  carol@corp.example  CREATE  kubectl-create
+shop · 2 secrets with recorded changes
+
+SECRET      REVISIONS   LAST CHANGE       BY                   VIA
+db-creds    3           updated 2h ago    bob@corp.example     kubectl apply
+api-token   1           created 10d ago   carol@corp.example   kubectl create
 ```
 
 Flags: `-n NAMESPACE`, `-A`, `--key KEY`, `--context CTX`, `--utc`. Rollbacks are detected across the full history, also with `--key`.
+
+Output is colored on a terminal and plain when piped; set `NO_COLOR=1` to turn colors off.
 
 ## How it works
 

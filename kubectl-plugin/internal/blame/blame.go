@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -25,86 +24,108 @@ type Item struct {
 	Spec revision.Revision `json:"spec"`
 }
 
-// Specs returns the revisions of one Secret, oldest first.
-func (l List) Specs(secret string) []revision.Revision {
+// Revisions returns the revisions of one Secret, oldest first, and its namespace.
+func (l List) Revisions(secret string) ([]revision.Revision, string) {
 	var out []revision.Revision
+	ns := ""
 	for _, it := range l.Items {
 		if it.Spec.SecretName == secret {
 			out = append(out, it.Spec)
+			ns = it.Metadata.Namespace
 		}
 	}
 	sortOldestFirst(out)
-	return out
+	return out, ns
 }
 
-// Options control how a history is printed.
+// Options control rendering.
 type Options struct {
-	Loc *time.Location
-	Key string // if set, only revisions that change this key are shown
+	Loc   *time.Location
+	Now   time.Time
+	Color bool
+	Key   string // History: only show changes to this key
 }
 
-var symbols = map[revision.ChangeType]string{
-	revision.Added: "+", revision.Removed: "-", revision.Modified: "~",
-}
-
-// Print writes one line per revision, newest first. A key whose new value
-// matches one it had earlier (not just the one before) is marked as a
-// revert, e.g. "~PASSWORD (= 2026-12-01 09:12)". Fingerprints are only
-// compared within the same HMAC key ID, so a key rotation cannot fake one.
+// History writes the changes of one Secret, newest first, one block per
+// revision. A key whose new value matches one it had earlier (not just the
+// one before) is shown as reverted. Fingerprints are only compared within
+// the same HMAC key ID, so a key rotation cannot fake a revert.
 //
-// It returns the number of lines printed.
-func Print(w io.Writer, revs []revision.Revision, opts Options) int {
-	firstSeen := map[string]string{} // key + "/" + keyID + "/" + fingerprint -> timestamp
-	var lines [][]string
+// It returns the number of revisions shown.
+func History(w io.Writer, namespace, secret string, revs []revision.Revision, opts Options) int {
+	s := style(opts.Color)
+	firstSeen := map[string]string{} // key/keyID/fingerprint -> timestamp
+	var blocks []string
 
 	for _, r := range revs {
-		var parts []string
+		var lines []string
+		width := 0
+		for _, c := range r.Changes {
+			if opts.Key == "" || c.Key == opts.Key {
+				width = max(width, len(c.Key))
+			}
+		}
 		for _, c := range r.Changes {
 			if opts.Key != "" && c.Key != opts.Key {
 				continue
 			}
-			p := symbols[c.Change] + c.Key
-			if fp, ok := r.Fingerprints[c.Key]; ok && c.Change != revision.Removed {
-				if ts, ok := firstSeen[c.Key+"/"+r.KeyID+"/"+fp]; ok {
-					p += " (= " + fmtTime(ts, opts.Loc) + ")"
+			key := pad(c.Key, width)
+			switch c.Change {
+			case revision.Added:
+				lines = append(lines, s.green("+ "+key)+"  added")
+			case revision.Removed:
+				lines = append(lines, s.red("- "+key)+"  removed")
+			default:
+				if ts, ok := firstSeen[c.Key+"/"+r.KeyID+"/"+r.Fingerprints[c.Key]]; ok {
+					lines = append(lines, s.magenta("↺ "+key)+"  reverted to the value from "+absTime(ts, opts.Loc))
+				} else {
+					lines = append(lines, s.yellow("~ "+key)+"  changed")
 				}
 			}
-			parts = append(parts, p)
 		}
 		if r.TypeChanged && opts.Key == "" {
-			parts = append(parts, "type")
+			lines = append(lines, s.yellow("! type")+"  changed")
 		}
-		// Remember every value, also of keys filtered out or unchanged here.
+		// Remember every value, also of keys that are filtered out or unchanged here.
 		for k, fp := range r.Fingerprints {
 			id := k + "/" + r.KeyID + "/" + fp
 			if _, ok := firstSeen[id]; !ok {
 				firstSeen[id] = r.Timestamp
 			}
 		}
-		if len(parts) == 0 && opts.Key != "" {
+		if len(lines) == 0 && opts.Key != "" {
 			continue
 		}
-		lines = append(lines, []string{
-			fmtTime(r.Timestamp, opts.Loc), r.User.Username, r.Operation, strings.Join(parts, "  "), dash(r.FieldManager),
-		})
+
+		head := s.bold(pad(verb(r.Operation), 7)) + "  " +
+			absTime(r.Timestamp, opts.Loc) + " " + s.dim("("+ago(r.Timestamp, opts.Now)+")") + "  " +
+			s.cyan(user(r.User.Username))
+		if t := tool(r.FieldManager); t != "" {
+			head += s.dim("  via ") + t
+		}
+		blocks = append(blocks, head+"\n  "+strings.Join(lines, "\n  "))
 	}
 
-	if len(lines) == 0 {
+	if len(blocks) == 0 {
 		return 0
 	}
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TIME\tUSER\tOP\tCHANGES\tVIA")
-	for i := len(lines) - 1; i >= 0; i-- {
-		fmt.Fprintln(tw, strings.Join(lines[i], "\t"))
+	title := s.bold(qualified(namespace, secret))
+	if opts.Key != "" {
+		title += s.dim(" · key ") + s.bold(opts.Key)
 	}
-	tw.Flush()
-	return len(lines)
+	fmt.Fprintln(w, title+s.dim(" · "+plural(len(blocks), "revision")))
+	for i := len(blocks) - 1; i >= 0; i-- {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, blocks[i])
+	}
+	return len(blocks)
 }
 
 // Summary writes one line per Secret, most recently changed first: how often
 // it changed, and when, by whom and how it last changed. With allNamespaces
-// a NAMESPACE column is added.
-func Summary(w io.Writer, items []Item, loc *time.Location, allNamespaces bool) {
+// the Secrets are shown as namespace/name.
+func Summary(w io.Writer, items []Item, allNamespaces bool, opts Options) {
+	s := style(opts.Color)
 	type secretKey struct{ ns, name string }
 	bySecret := map[secretKey][]revision.Revision{}
 	for _, it := range items {
@@ -129,40 +150,38 @@ func Summary(w io.Writer, items []Item, loc *time.Location, allNamespaces bool) 
 		return rows[i].key.ns+"/"+rows[i].key.name < rows[j].key.ns+"/"+rows[j].key.name
 	})
 
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	header := "SECRET\tREVISIONS\tLAST CHANGE\tUSER\tOP\tVIA"
-	if allNamespaces {
-		header = "NAMESPACE\t" + header
+	scope := "all namespaces"
+	if !allNamespaces && len(rows) > 0 {
+		scope = rows[0].key.ns
 	}
-	fmt.Fprintln(tw, header)
+	fmt.Fprintln(w, s.bold(scope)+s.dim(" · "+plural(len(rows), "secret")+" with recorded changes"))
+	fmt.Fprintln(w)
+
+	// No colors inside the table: escape codes would throw off tabwriter's widths.
+	tw := tabwriter.NewWriter(w, 0, 4, 3, ' ', 0)
+	fmt.Fprintln(tw, "SECRET\tREVISIONS\tLAST CHANGE\tBY\tVIA")
 	for _, r := range rows {
-		cols := []string{
-			r.key.name, strconv.Itoa(r.count), fmtTime(r.last.Timestamp, loc),
-			r.last.User.Username, r.last.Operation, dash(r.last.FieldManager),
-		}
+		name := r.key.name
 		if allNamespaces {
-			cols = append([]string{r.key.ns}, cols...)
+			name = r.key.ns + "/" + name
 		}
-		fmt.Fprintln(tw, strings.Join(cols, "\t"))
+		via := tool(r.last.FieldManager)
+		if via == "" {
+			via = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s %s\t%s\t%s\n", name, r.count, verb(r.last.Operation),
+			ago(r.last.Timestamp, opts.Now), user(r.last.User.Username), via)
 	}
 	tw.Flush()
 }
 
+func qualified(namespace, secret string) string {
+	if namespace == "" {
+		return secret
+	}
+	return namespace + "/" + secret
+}
+
 func sortOldestFirst(revs []revision.Revision) {
 	sort.SliceStable(revs, func(i, j int) bool { return revs[i].Timestamp < revs[j].Timestamp })
-}
-
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
-func fmtTime(ts string, loc *time.Location) string {
-	t, err := time.Parse(time.RFC3339, ts)
-	if err != nil {
-		return ts
-	}
-	return t.In(loc).Format("2006-01-02 15:04")
 }
