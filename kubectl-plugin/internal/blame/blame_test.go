@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/secret-blame/internal/revision"
+	"github.com/AlexanderT02/secret-blame/kubectl-plugin/internal/revision"
 )
 
 var now = time.Date(2026, 12, 21, 0, 5, 0, 0, time.UTC)

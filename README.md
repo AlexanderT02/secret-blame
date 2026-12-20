@@ -1,5 +1,7 @@
 # secret-blame
 
+[![CI](https://github.com/AlexanderT02/secret-blame/actions/workflows/ci.yml/badge.svg)](https://github.com/AlexanderT02/secret-blame/actions/workflows/ci.yml)
+
 `git blame` for Kubernetes Secrets: who changed which key, when, and with which tool — without storing a single secret value.
 
 ```
@@ -177,7 +179,7 @@ docker build -t ghcr.io/<you>/secret-blame:dev . && docker push ghcr.io/<you>/se
 # set the image in deploy/webhook.yaml, then:
 kubectl apply -f deploy/webhook.yaml
 
-cd kubectl-plugin && go build -o ~/bin/kubectl-secret_blame ./cmd/kubectl-secret_blame
+go install github.com/AlexanderT02/secret-blame/kubectl-plugin/cmd/kubectl-secret_blame@latest
 kubectl secret-blame <secret> -n <namespace>
 ```
 

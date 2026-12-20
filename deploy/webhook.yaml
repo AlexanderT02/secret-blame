@@ -82,7 +82,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: webhook
-          image: ghcr.io/example/secret-blame:dev
+          image: ghcr.io/alexandert02/secret-blame:dev
           ports:
             - {name: https, containerPort: 8443}
             - {name: mgmt, containerPort: 8081}

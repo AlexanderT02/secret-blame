@@ -9,7 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/example/secret-blame/internal/revision"
+	"github.com/AlexanderT02/secret-blame/kubectl-plugin/internal/revision"
 )
 
 // List is the shape of `kubectl get secretrevisions -o json`.

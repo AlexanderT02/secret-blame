@@ -22,8 +22,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/example/secret-blame/internal/blame"
-	"github.com/example/secret-blame/internal/revision"
+	"github.com/AlexanderT02/secret-blame/kubectl-plugin/internal/blame"
+	"github.com/AlexanderT02/secret-blame/kubectl-plugin/internal/revision"
 )
 
 const usage = `usage:
