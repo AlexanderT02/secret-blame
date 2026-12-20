@@ -1,0 +1,54 @@
+spring:
+  application:
+    name: secret-blame
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  shutdown: graceful
+
+# Probes on a separate plain-HTTP port, not exposed through the Service.
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+---
+# In-cluster: TLS from cert-manager. Not used with the "local" profile.
+spring:
+  config:
+    activate:
+      on-profile: "!local"
+  ssl:
+    bundle:
+      pem:
+        webhook:
+          # cert-manager rotates the certificate; pick up the new one without a restart.
+          reload-on-update: true
+          keystore:
+            certificate: file:/tls/tls.crt
+            private-key: file:/tls/tls.key
+
+server:
+  port: 8443
+  ssl:
+    bundle: webhook
+
+# Probes stay plain HTTP (kubelet httpGet), otherwise the mgmt port inherits server.ssl.
+management:
+  server:
+    ssl:
+      enabled: false

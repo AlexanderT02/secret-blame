@@ -1,0 +1,23 @@
+# Same RBAC as deploy/webhook.yaml, without Deployment/cert-manager (the app runs in compose).
+apiVersion: v1
+kind: Namespace
+metadata: {name: secret-blame}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: secret-blame, namespace: secret-blame}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: secret-blame-recorder}
+rules:
+  - apiGroups: [secretblame.dev]
+    resources: [secretrevisions]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: secret-blame-recorder}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: secret-blame-recorder}
+subjects:
+  - {kind: ServiceAccount, name: secret-blame, namespace: secret-blame}

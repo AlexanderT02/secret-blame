@@ -1,0 +1,93 @@
+# End-to-end test without kind/cert-manager: k3s + secret-blame as plain containers.
+#   docker compose -f e2e/compose.yaml up -d --build
+#   docker compose -f e2e/compose.yaml exec k3s sh /e2e/demo.sh
+#   docker compose -f e2e/compose.yaml exec k3s kubectl secret-blame db-creds -n shop
+#   docker compose -f e2e/compose.yaml down -v
+name: secret-blame-e2e
+
+services:
+  # Self-signed CA + server cert for https://secret-blame:8443 (once, kept in a volume).
+  certs:
+    image: alpine:3
+    volumes: [tls:/tls]
+    command:
+      - sh
+      - -c
+      - |
+        [ -f /tls/tls.crt ] && exit 0
+        apk add -q openssl
+        cd /tls
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=e2e-ca -keyout ca.key -out ca.crt 2>/dev/null
+        openssl req -newkey rsa:2048 -nodes -subj /CN=secret-blame -keyout tls.key -out tls.csr 2>/dev/null
+        printf 'subjectAltName=DNS:secret-blame' > ext
+        openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out tls.crt 2>/dev/null
+        chmod 644 tls.key
+
+  # kubectl plugin, static binary, put next to kubectl in the k3s container.
+  plugin:
+    image: golang:1
+    working_dir: /src
+    environment: {CGO_ENABLED: "0"}
+    volumes:
+      - ../kubectl-plugin:/src:ro
+      - plugin:/out
+    command: go build -buildvcs=false -o /out/kubectl-secret_blame ./cmd/kubectl-secret_blame
+
+  # v1.33: still runs on cgroup v1 (Docker Desktop/WSL2 default).
+  k3s:
+    image: rancher/k3s:v1.33.5-k3s1
+    privileged: true
+    command: server --disable=traefik,metrics-server,servicelb --tls-san=k3s
+    environment:
+      K3S_KUBECONFIG_OUTPUT: /output/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "644"
+    tmpfs: [/run, /var/run]
+    ports: ["6443:6443"]
+    volumes:
+      - kube:/output
+      - tls:/tls:ro
+      - sa:/sa
+      - ./:/e2e:ro
+      - ../deploy:/deploy:ro
+      - plugin:/plugin:ro
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw", "/readyz"]
+      interval: 3s
+      retries: 60
+
+  # CRD, RBAC, service-account token for the app, webhook config pointing at the app.
+  setup:
+    image: rancher/k3s:v1.33.5-k3s1
+    entrypoint: ["sh", "/e2e/setup.sh"]
+    depends_on:
+      plugin: {condition: service_completed_successfully}
+      k3s: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+    volumes:
+      - kube:/output:ro
+      - tls:/tls:ro
+      - sa:/sa
+      - ./:/e2e:ro
+      - ../deploy:/deploy:ro
+
+  secret-blame:
+    build: ..
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    environment:
+      KUBERNETES_SERVICE_HOST: k3s
+      KUBERNETES_SERVICE_PORT: "6443"
+      SECRETBLAME_HMAC_KEY: e2e-hmac-key-not-for-production-0123456789
+    volumes:
+      - tls:/tls:ro
+      - sa:/var/run/secrets/kubernetes.io/serviceaccount:ro
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081"]
+      interval: 3s
+      retries: 40
+
+volumes:
+  kube: {}
+  tls: {}
+  sa: {}
+  plugin: {}

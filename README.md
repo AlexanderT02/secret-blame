@@ -1,0 +1,125 @@
+# secret-blame
+
+`git blame` for Kubernetes Secrets: who changed which key, when, and with which tool — without storing a single secret value.
+
+```
+$ kubectl secret-blame db-creds -n shop
+TIME              USER                OP      CHANGES                         VIA
+2026-12-20 22:05  bob@corp.example    UPDATE  ~PASSWORD (= 2026-12-01 09:12)  kubectl-client-side-apply
+2026-12-20 21:40  alice@corp.example  UPDATE  ~PASSWORD  +API_KEY             kubectl-edit
+2026-12-01 09:12  argocd              CREATE  +HOST  +PASSWORD                argocd-controller
+```
+
+`+` added, `~` modified, `-` removed. `(= <time>)` means the key is back to the exact value it had then — a rollback.
+
+## How it works
+
+1. A **validating admission webhook** (Spring Boot 4, Java 25) receives every CREATE/UPDATE/DELETE of a Secret.
+2. It fingerprints each key as `HMAC-SHA256(clusterKey, value)` (first 16 hex chars) and diffs old vs. new.
+3. The result is stored as a `SecretRevision` custom resource (`srev`) in the Secret's namespace.
+4. The **kubectl plugin** (Go) lists the revisions of a Secret and renders the blame table.
+
+Dry runs and metadata-only updates (labels, annotations) produce no revision.
+
+## Project layout
+
+```
+src/main/java/dev/secretblame/
+├── admission/AdmissionReview.java    admission.k8s.io/v1 records (only the fields we need)
+├── fingerprint/                      per-key HMAC and diff (plain Java, no Spring)
+├── recorder/
+│   ├── RecordController.java         POST /record, always answers allowed: true
+│   ├── RevisionRecorder.java         builds the SecretRevision, skips dry runs and no-ops
+│   ├── SecretRevision.java           CRD spec
+│   └── RevisionStore.java            storage interface
+├── kube/KubeRevisionStore.java       JDK HttpClient + service account, no Kubernetes client library
+├── local/                            in-memory store for the "local" profile
+└── config/                           beans and properties (SECRETBLAME_HMAC_KEY)
+kubectl-plugin/                       Go, read-only client: renders the blame table (single static binary, no JVM)
+deploy/                               CRD, RBAC, Deployment, webhook config (cert-manager)
+e2e/                                  Docker Compose end-to-end setup (k3s)
+samples/                              AdmissionReview requests for the "local" profile
+```
+
+## Design decisions
+
+- **Admission webhook, not a controller.** Only the admission request carries the real user (`userInfo`). A watch only sees `managedFields`, i.e. *which tool*, not *who*.
+- **Fingerprints, never values.** HMAC with a cluster-specific key, so short passwords cannot be brute-forced from the history.
+- **Never blocks.** `failurePolicy: Ignore`; storage errors are logged, the Secret change goes through.
+- **Virtual threads.** Each request blocks on the API server, which is exactly what virtual threads are for.
+- **TLS via SSL bundle with `reload-on-update`.** cert-manager rotates the certificate without a restart.
+- **Probes on a separate plain-HTTP port (8081)**, not exposed through the Service.
+- **Jackson 3** (Boot 4 default): mappers in `tools.jackson.*`, annotations still in `com.fasterxml.jackson.annotation`.
+
+## Build
+
+```bash
+mvn test
+mvn package                            # JVM jar
+mvn -Pnative native:compile            # GraalVM native image (needs GraalVM 25)
+mvn -Pnative spring-boot:build-image   # native container image via Buildpacks
+
+cd kubectl-plugin && go test ./...
+```
+
+## Run locally (no cluster)
+
+The `local` profile serves plain HTTP on port 8080, uses a fixed development HMAC key and keeps revisions in memory.
+
+```bash
+mvn spring-boot:run -Dspring-boot.run.profiles=local
+bash samples/run.sh                    # sends CREATE → UPDATE → rollback
+curl localhost:8080/revisions          # what would have been stored
+```
+
+Without a local JDK 25:
+
+```bash
+docker run --rm -it -p 8080:8080 -v "$PWD:/src" -w /src maven:3-eclipse-temurin-25 \
+  mvn spring-boot:run -Dspring-boot.run.profiles=local
+```
+
+## End-to-end test (Docker Compose)
+
+A real cluster (k3s), the app built from the Dockerfile and the kubectl plugin — no kind, no cert-manager. The stack generates its own certificates and webhook configuration.
+
+```bash
+docker compose -f e2e/compose.yaml up -d --build --wait
+docker compose -f e2e/compose.yaml exec k3s sh /e2e/demo.sh
+docker compose -f e2e/compose.yaml exec k3s kubectl secret-blame db-creds -n shop
+docker compose -f e2e/compose.yaml down -v
+```
+
+`demo.sh` creates a Secret, updates it, rolls it back, adds a label and runs a dry run, then expects exactly three revisions.
+
+Notes:
+- k3s is pinned to v1.33, the last line that still runs on cgroup v1 (Docker Desktop on WSL2 by default).
+- In Git Bash, prefix `exec` commands with `MSYS_NO_PATHCONV=1` so `/e2e/demo.sh` is not rewritten to a Windows path.
+
+## Install
+
+Requires [cert-manager](https://cert-manager.io).
+
+```bash
+kubectl apply -f deploy/crd.yaml
+kubectl create namespace secret-blame
+kubectl -n secret-blame create secret generic secret-blame-hmac \
+  --from-literal=key="$(openssl rand -hex 32)"
+
+docker build -t ghcr.io/<you>/secret-blame:dev . && docker push ghcr.io/<you>/secret-blame:dev
+# set the image in deploy/webhook.yaml, then:
+kubectl apply -f deploy/webhook.yaml
+
+cd kubectl-plugin && go build -o ~/bin/kubectl-secret_blame ./cmd/kubectl-secret_blame
+kubectl secret-blame <secret> -n <namespace>
+```
+
+Without the plugin: `kubectl get srev -n <namespace>`.
+
+## Known limitations
+
+1. **Validated is not persisted.** The webhook sees the *intended* change. If a later webhook rejects the request, the revision still exists.
+2. **No retention.** Revisions grow without bound in etcd.
+3. **History outlives the Secret** (intentional: no owner reference).
+4. **No value rollback.** That would need encrypted values (KMS envelope) in a separate, tightly restricted store.
+5. **Rotating the HMAC key breaks rollback detection**, because old and new fingerprints no longer match.

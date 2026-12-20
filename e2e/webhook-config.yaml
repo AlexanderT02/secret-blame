@@ -1,0 +1,25 @@
+# Like deploy/webhook.yaml, but calls the compose service by URL.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: {name: secret-blame}
+webhooks:
+  - name: record.secretblame.dev
+    admissionReviewVersions: [v1]
+    sideEffects: NoneOnDryRun
+    failurePolicy: Ignore
+    timeoutSeconds: 5
+    clientConfig:
+      url: https://secret-blame:8443/record
+      caBundle: __CA_BUNDLE__
+    rules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        resources: [secrets]
+        operations: [CREATE, UPDATE, DELETE]
+        scope: Namespaced
+    namespaceSelector:
+      matchExpressions:
+        - {key: kubernetes.io/metadata.name, operator: NotIn, values: [secret-blame, kube-system]}
+    objectSelector:
+      matchExpressions:
+        - {key: owner, operator: NotIn, values: [helm]}

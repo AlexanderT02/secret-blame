@@ -1,0 +1,161 @@
+# Needs cert-manager for the webhook's TLS certificate.
+# Create the HMAC key first (see README), then: kubectl apply -f deploy/
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: secret-blame
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: secret-blame
+  namespace: secret-blame
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secret-blame-recorder
+rules:
+  # Only writes history. It never needs to read Secrets: the values arrive
+  # in the admission request.
+  - apiGroups: [secretblame.dev]
+    resources: [secretrevisions]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: secret-blame-recorder
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: secret-blame-recorder}
+subjects:
+  - {kind: ServiceAccount, name: secret-blame, namespace: secret-blame}
+---
+# Read access to history, aggregated into the built-in "view" role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: secret-blame-view
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  - apiGroups: [secretblame.dev]
+    resources: [secretrevisions]
+    verbs: [get, list, watch]
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+  namespace: secret-blame
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: secret-blame-tls
+  namespace: secret-blame
+spec:
+  secretName: secret-blame-tls
+  dnsNames: [secret-blame.secret-blame.svc]
+  issuerRef: {name: selfsigned}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secret-blame
+  namespace: secret-blame
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: secret-blame}}
+  template:
+    metadata:
+      labels: {app: secret-blame}
+    spec:
+      serviceAccountName: secret-blame
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: webhook
+          image: ghcr.io/example/secret-blame:dev
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: mgmt, containerPort: 8081}
+          env:
+            - name: SECRETBLAME_HMAC_KEY
+              valueFrom: {secretKeyRef: {name: secret-blame-hmac, key: key}}
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=75"
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: mgmt}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: mgmt}
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: mgmt}
+          resources:
+            # JVM. With a native image, 64Mi / 128Mi is plenty.
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret: {secretName: secret-blame-tls}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: secret-blame
+  namespace: secret-blame
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: secret-blame}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: secret-blame
+  namespace: secret-blame
+spec:
+  selector: {app: secret-blame}
+  ports: [{port: 443, targetPort: https}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: secret-blame
+  annotations:
+    cert-manager.io/inject-ca-from: secret-blame/secret-blame-tls
+webhooks:
+  - name: record.secretblame.dev
+    admissionReviewVersions: [v1]
+    # Writes a SecretRevision, but skips dry runs.
+    sideEffects: NoneOnDryRun
+    # Never block Secret changes because history recording is down.
+    failurePolicy: Ignore
+    timeoutSeconds: 5
+    clientConfig:
+      service: {name: secret-blame, namespace: secret-blame, path: /record}
+    rules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        resources: [secrets]
+        operations: [CREATE, UPDATE, DELETE]
+        scope: Namespaced
+    namespaceSelector:
+      matchExpressions:
+        - {key: kubernetes.io/metadata.name, operator: NotIn, values: [secret-blame]}
+    objectSelector:
+      matchExpressions:
+        # Helm release secrets change on every upgrade and are pure noise.
+        - {key: owner, operator: NotIn, values: [helm]}

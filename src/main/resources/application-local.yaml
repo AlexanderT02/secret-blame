@@ -1,0 +1,12 @@
+# Local development without a cluster: plain HTTP on 8080, revisions kept in memory.
+# Start with: mvn spring-boot:run -Dspring-boot.run.profiles=local
+server:
+  port: 8080
+
+secretblame:
+  hmac-key: local-dev-key-not-for-production-0123456789
+
+logging:
+  structured:
+    format:
+      console: ""
